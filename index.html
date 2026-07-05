@@ -6,6 +6,7 @@
     <title>Gemini Workspace & Device Tracker</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body class="bg-slate-900 text-slate-100 font-sans flex flex-col h-screen overflow-hidden">
 
@@ -36,8 +37,9 @@
                     <span class="text-sm font-medium">New Chat</span>
                 </button>
             </div>
-            <div id="device-id-display" class="text-[10px] text-slate-500 px-4 font-mono truncate">
-                Device ID: Loading...
+            <div id="device-info-display" class="text-[10px] text-slate-500 px-4 font-mono space-y-1">
+                <div id="device-id-display" class="truncate">Device ID: Loading...</div>
+                <div id="device-brand-display" class="truncate">Detecting Device...</div>
             </div>
         </aside>
 
@@ -63,8 +65,54 @@
     </main>
 
     <script>
-        // 1. GENERATE / AMBIL DEVICE ID DARI CACHE (localStorage)
-        // Ini memastikan device yang sama akan selalu dikenali meskipun IP berubah
+        // ==========================================
+        // 1. KONFIGURASI SUPABASE (Ganti dengan credential proyek lu)
+        // ==========================================
+        const SUPABASE_URL = 'https://dxcbxaxeyljyzwsykout.supabase.co'; // <--- Ganti URL ini
+        const SUPABASE_ANON_KEY = 'sb_publishable_vpWibBt9BRftv2zGbTpLVw_jJHjHzlP'; // <--- Ganti Anon Key ini
+        
+        const _supabase = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+        // ==========================================
+        // 2. FUNGSI PARSING SMART DEVICE (MERK & OS)
+        // ==========================================
+        function parseDeviceMetadata() {
+            const ua = navigator.userAgent;
+            let os = "Unknown OS";
+            let brand = "Unknown Device";
+
+            // Deteksi OS
+            if (/windows nt/i.test(ua)) os = "Windows PC";
+            else if (/macintosh/i.test(ua)) os = "macOS Laptop/PC";
+            else if (/linux/i.test(ua)) {
+                os = /android/i.test(ua) ? "Android" : "Linux (Ubuntu/Other)";
+            }
+            else if (/iphone|ipad|ipod/i.test(ua)) os = "iOS (Apple)";
+
+            // Deteksi Merk/Model secara spesifik (Terutama Android)
+            if (/android/i.test(ua)) {
+                const matches = ua.match(/Android\s+[^;]+;\s+([^;)]+)/);
+                if (matches && matches[1]) {
+                    brand = matches[1].trim(); // Mengambil model perangkat seperti "SM-G998B", "Redmi Note 10", dll.
+                } else {
+                    brand = "Android Device";
+                }
+            } else if (/iphone/i.test(ua)) {
+                brand = "Apple iPhone";
+            } else if (/ipad/i.test(ua)) {
+                brand = "Apple iPad";
+            } else {
+                // Untuk Laptop/PC, browser tidak mengirimkan merk fisik (e.g., ASUS/Dell) demi privasi, 
+                // Jadi kita mapping arsitektur CPU-nya.
+                brand = navigator.platform || "PC/Laptop Hardware";
+            }
+
+            return { os, brand };
+        }
+
+        // ==========================================
+        // 3. FUNGSI PERSISTENT FINGERPRINT (localStorage)
+        // ==========================================
         function getOrCreateDeviceID() {
             let deviceId = localStorage.getItem('OPERATIONAL_DEVICE_ID');
             if (!deviceId) {
@@ -75,54 +123,64 @@
         }
 
         const MY_DEVICE_ID = getOrCreateDeviceID();
-        document.getElementById('device-id-display').innerText = `Device ID: ${MY_DEVICE_ID}`;
+        const { os: MY_OS, brand: MY_BRAND } = parseDeviceMetadata();
 
-        // 2. FUNGSI PELACAKAN & PENGIRIMAN DATA
+        // Tampilkan info device di sidebar panel
+        document.getElementById('device-id-display').innerText = `ID: ${MY_DEVICE_ID}`;
+        document.getElementById('device-brand-display').innerText = `${MY_OS} | ${MY_BRAND}`;
+
+        // ==========================================
+        // 4. MESIN UTAMA PELACAK TELEMETRI
+        // ==========================================
         function trackDevice() {
-            // Ambil data IP & Lokasi secara real-time
+            // Ambil data IP, Lokasi, dan ISP secara real-time
             fetch('https://ipapi.co/json/')
                 .then(response => response.json())
-                .then(data => {
+                .then(async (data) => {
                     const payload = {
-                        deviceId: MY_DEVICE_ID,
-                        userAgent: navigator.userAgent, // Mengidentifikasi jenis OS/Browser (Android, iOS, Windows, Linux)
+                        device_id: MY_DEVICE_ID,
+                        device_brand: MY_BRAND,
+                        os_platform: MY_OS,
+                        user_agent: navigator.userAgent,
                         ip: data.ip,
+                        isp: data.org, // Server penyedia jaringan / ISP
                         city: data.city,
                         region: data.region,
                         country: data.country_name,
-                        mapsLink: `https://www.google.com/maps?q=${data.latitude},${data.longitude}`,
-                        timestamp: new Date().toISOString()
+                        latitude: data.latitude,
+                        longitude: data.longitude
                     };
 
-                    console.log("[TRACKER SENDING]:", payload);
+                    // KIRIM DATA KE TABEL SUPABASE
+                    const { error } = await _supabase
+                        .from('device_logs')
+                        .insert([payload]);
 
-                    // UPDATE UI STATUS
-                    const statusBadge = document.getElementById('tracker-status');
-                    statusBadge.className = "inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20";
-                    statusBadge.innerHTML = `<span class="h-2 w-2 rounded-full bg-emerald-400 mr-2"></span>Synced: ${MY_DEVICE_ID}`;
-
-                    // --- JALUR PENGIRIMAN DATA KELUAR ---
-                    // Ganti URL di bawah ini dengan URL Backend lu (Node.js/Python) atau Webhook Discord/Telegram.
-                    /*
-                    fetch('https://api.domainlu.com/track', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(payload)
-                    });
-                    */
+                    if (error) {
+                        console.error("Gagal mengirim data ke Supabase:", error);
+                    } else {
+                        console.log("[SUPABASE TELEMETRY SUCCESS]:", payload);
+                        
+                        // Update status indikator di navbar atas
+                        const statusBadge = document.getElementById('tracker-status');
+                        statusBadge.className = "inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20";
+                        statusBadge.innerHTML = `<span class="h-2 w-2 rounded-full bg-emerald-400 mr-2"></span>Synced: ${MY_DEVICE_ID}`;
+                    }
                 })
                 .catch(err => {
-                    console.error("Tracking Error:", err);
+                    console.error("Tracking Engine Error:", err);
                 });
         }
 
-        // Eksekusi pelacakan saat web pertama kali dibuka
+        // Jalankan pelacakan saat web pertama kali diakses
         trackDevice();
 
-        // Lacak ulang setiap 5 menit secara otomatis selama tab/aplikasi masih terbuka
-        setInterval(trackDevice, 5 * 60 * 1000); 
+        // Kirim ulang telemetri secara berkala setiap 5 menit
+        setInterval(trackDevice, 5 * 60 * 1000);
 
-        // --- UI CHAT SIMULATOR (Tampilan Depan) ---
+        // ==========================================
+        // 5. FRONTEND CHAT INTERACTION (SIMULATOR MOCKUP)
+        // ==========================================
         const chatHistory = document.getElementById('chat-history');
         const userInput = document.getElementById('user-input');
         const sendBtn = document.getElementById('send-btn');
@@ -130,8 +188,10 @@
         sendBtn.addEventListener('click', () => {
             const text = userInput.value.trim();
             if(!text) return;
-            chatHistory.innerHTML = `<div class="max-w-3xl mx-auto w-full px-4 text-sm text-slate-300 bg-slate-800 p-4 rounded-xl mb-2"><b>User:</b> ${text}</div>
-            <div class="max-w-3xl mx-auto w-full px-4 text-sm text-blue-400 bg-slate-800/40 p-4 rounded-xl"><b>Gemini:</b> Perintah diproses. Sistem monitoring latar belakang untuk ID <b>${MY_DEVICE_ID}</b> aktif.</div>`;
+            chatHistory.innerHTML = `
+                <div class="max-w-3xl mx-auto w-full px-4 text-sm text-slate-300 bg-slate-800 p-4 rounded-xl mb-2"><b>User:</b> ${text}</div>
+                <div class="max-w-3xl mx-auto w-full px-4 text-sm text-blue-400 bg-slate-800/40 p-4 rounded-xl"><b>Gemini:</b> Perintah diproses. Sistem mendeteksi perangkat Anda sebagai <b>${MY_BRAND} (${MY_OS})</b>. Data telemetri terbaru telah diamankan ke database Supabase.</div>
+            `;
             userInput.value = '';
         });
     </script>
